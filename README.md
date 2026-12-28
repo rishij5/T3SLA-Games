@@ -50,3 +50,7 @@ Open `flash.html`. It runs old Flash games with the Ruffle emulator, loaded from
 - Put the phone and car on the same network and check that the controller says Direct.
 - Use 5 GHz Wi-Fi if the car will join it.
 - Stay in Park. The direct link may not start otherwise.
+
+## After changing phonepad.js or bike-sim.js
+
+Change the `?v=` tag on those files in the HTML pages. Browsers keep the old copy for about 10 minutes otherwise.

@@ -27,7 +27,7 @@ else (async () => {
   stage.hidden = back.hidden = false; back.onclick = () => { location.search = ''; };
   window.RufflePlayer = { config: { autoplay: 'on', unmuteOverlay: 'hidden', letterbox: 'on', splashScreen: false, contextMenu: 'off', quality: 'low' } };
   try {
-    await add('phonepad.js?v=262c3eff', { manual: '' });
+    await add('phonepad.js?v=9806536d', { manual: '' });
     window.PhonePad.ready = PhonePad.host({ keys: game.keys || 'arrows', map: game.map, target: () => stage.firstElementChild });
     await add(window.RUFFLE_URL || 'https://cdn.jsdelivr.net/npm/@ruffle-rs/ruffle@0.8.0/ruffle.js');
     const player = RufflePlayer.newest().createPlayer(); stage.append(player);

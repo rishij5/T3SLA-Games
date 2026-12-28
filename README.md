@@ -21,7 +21,7 @@ It only works in pages you add it to. It can't control other websites.
 
 ## How it connects
 
-The phone and car first meet through two free public MQTT relays (EMQX and HiveMQ), listed at the top of the PhonePad code in `phonepad.js`, or through the PeerJS broker if a network blocks those. They then switch to a direct WebRTC link when the network allows it. Everything sent through the relays is encrypted with a key that exists only in the QR link. Anyone who has that link can control the game.
+The phone and car first meet through two free public MQTT relays (EMQX and HiveMQ), listed at the top of the PhonePad code in `phonepad.js`, or through PeerJS (`peerjs.min.js`) if a network blocks those. They then switch to a direct WebRTC link when the network allows it. Everything sent through the relays is encrypted with a key that exists only in the QR link. Anyone who has that link can control the game.
 
 If the phone locks or loses signal, all buttons release after about a second.
 
@@ -50,6 +50,7 @@ Open `flash.html`. It runs old Flash games with the Ruffle emulator, loaded from
 - Put the phone and car on the same network and check that the controller says Direct.
 - Use 5 GHz Wi-Fi if the car will join it.
 - Stay in Park. The direct link may not start otherwise.
+
 
 ## After changing phonepad.js or bike-sim.js
 

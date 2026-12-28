@@ -2314,9 +2314,8 @@ const BROKERS = window.PHONEPAD_BROKERS || [
   'wss://broker.emqx.io:8084/mqtt',
   'wss://broker.hivemq.com:8884/mqtt',
 ];
-// PeerJS's free broker, on the ordinary https port, for networks that block the ports above. It only
-// introduces the phone and the car. Controls never go through it.
-const PEER = 'PHONEPAD_PEER' in window ? window.PHONEPAD_PEER : 'wss://0.peerjs.com/peerjs?key=peerjs';
+// Second way in, for networks that block the ports above: PeerJS, on the ordinary https port.
+const PEER = 'PHONEPAD_PEER' in window ? window.PHONEPAD_PEER : {};
 const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
 const MAX_PLAYERS = 4, RELEASE_MS = 1200, DROP_MS = 6000;
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -2386,44 +2385,14 @@ class Mqtt {
   restart() { const old = this.ws; this.set(false); clearInterval(this.ping); this.wait = 500; this.connect(); try { old.close(); } catch {} }
 }
 
-/* ---------- introductions through a PeerJS broker ---------- */
-class Intro {
-  constructor(id, token, hostId, onMessage, onState) {
-    Object.assign(this, { id, token, hostId, onMessage, onState, up: false, wait: 500, seen: new Map() });
-    this.connect();
-  }
-  connect() {
-    clearTimeout(this.retry);
-    const ws = this.ws = new WebSocket(`${PEER}&id=${this.id}&token=${this.token}&version=1.5.5`);
-    const ready = () => {
-      if (ws !== this.ws || ws.readyState !== 1) return;
-      this.wait = 500; this.set(true);
-      clearInterval(this.beat); this.beat = setInterval(() => ws.readyState === 1 && ws.send('{"type":"HEARTBEAT"}'), 5000);
-    };
-    // A returning id gets no OPEN message from the broker, so an open socket that stays open counts too.
-    ws.onopen = () => setTimeout(ready, 1000);
-    ws.onmessage = e => {
-      if (ws !== this.ws) return;
-      let m; try { m = JSON.parse(e.data); } catch { return; }
-      if (m.type === 'OPEN') ready(); else if (m.type === 'OFFER' && m.payload && typeof m.payload.d === 'string') {
-        if (!this.hostId && m.src) { this.seen.delete(m.src); this.seen.set(m.src, 1); if (this.seen.size > 12) this.seen.delete(this.seen.keys().next().value); }
-        try { this.onMessage(unb64(m.payload.d)); } catch {}
-      }
-    };
-    ws.onclose = () => {
-      if (ws !== this.ws) return;
-      this.set(false); clearInterval(this.beat);
-      this.retry = setTimeout(() => this.connect(), this.wait); this.wait = Math.min(this.wait * 2, 10000);
-    };
-  }
-  set(up) { if (up !== this.up) { this.up = up; this.onState(); } }
-  publish(_, payload, kind) {
-    if (!this.up || this.ws.readyState !== 1 || kind === 'in') return;
-    const d = b64(payload);
-    for (const dst of this.hostId ? [this.hostId] : this.seen.keys()) this.ws.send(JSON.stringify({ type: 'OFFER', dst, payload: { d } }));
-  }
-  restart() { const old = this.ws; this.set(false); clearInterval(this.beat); this.wait = 500; this.connect(); try { old.close(); } catch {} }
-}
+/* ---------- PeerJS, loaded from this folder ---------- */
+const HERE = document.currentScript ? document.currentScript.src : location.href;
+let peerLib;
+const loadPeer = () => peerLib = peerLib || new Promise((ok, no) => {
+  const el = document.createElement('script'); el.src = new URL('peerjs.min.js', HERE); el.onload = ok;
+  el.onerror = () => { peerLib = null; no(new Error('PeerJS did not load')); }; document.head.append(el);
+});
+const peerOpts = () => ({ debug: 0, ...PEER });
 
 /* ---------- encrypted relay shared by both ends ---------- */
 class Relay {
@@ -2441,21 +2410,15 @@ class Relay {
       onMessage(msg);
     }, state = () => setTimeout(() => onState(r.up));
     r.links = BROKERS.map(u => new Mqtt(u, base + (side === 'host' ? 'host' : 'pads'), take, state));
-    r.fastLinks = r.links.slice();
-    if (PEER) {
-      const hex = u => Array.from(u, b => b.toString(16).padStart(2, '0')).join(''), hostId = 'phonepad' + hex(hash.slice(0, 12));
-      r.links.push(side === 'host' ? new Intro(hostId, hex(hash.slice(12, 20)), null, take, state)
-        : new Intro('phonepad' + hex(crypto.getRandomValues(new Uint8Array(12))), hex(crypto.getRandomValues(new Uint8Array(8))), hostId, take, state));
-    }
+    r.hostId = 'phonepad' + Array.from(hash.slice(0, 12), b => b.toString(16).padStart(2, '0')).join('');
     return r;
   }
   get up() { return this.links.some(l => l.up); }
-  get fast() { return this.fastLinks.some(l => l.up); }     // can carry controls, not just introductions
   async send(msg) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, this.key, enc.encode(JSON.stringify(msg))));
     const all = new Uint8Array(12 + ct.length); all.set(iv); all.set(ct, 12);
-    for (const l of this.links) l.publish(this.out, all, msg.k);
+    for (const l of this.links) l.publish(this.out, all);
   }
   restart() { this.links.forEach(l => l.restart()); }
 }
@@ -2475,8 +2438,9 @@ async function host(opts = {}) {
   url.hash = secret;
   const players = [];                 // index = slot
   const boot = rand(6);
+  let peerUp = false;
   const realPads = navigator.getGamepads ? navigator.getGamepads.bind(navigator) : () => [];
-  const api = { url: url.href, players, onchange: null, get relayUp() { return relay.up; } };
+  const api = { url: url.href, players, onchange: null, get relayUp() { return peerUp || relay.up; } };
 
   const fire = (type, pad) => {
     const e = new Event(type); Object.defineProperty(e, 'gamepad', { value: pad }); window.dispatchEvent(e);
@@ -2536,7 +2500,9 @@ async function host(opts = {}) {
     if (typeof m.p !== 'string') return;
     if (m.k === 'hello') {
       const p = find(m.p);
-      relay.send(p ? { k: 'welcome', p: m.p, slot: p.slot, color: p.color, boot, layout: opts.layout || '' } : { k: 'full', p: m.p });
+      const answer = reply || (x => relay.send(x));
+      if (reply && m.s !== secret) return;          // over PeerJS the phone proves it scanned the code
+      answer(p ? { k: 'welcome', p: m.p, slot: p.slot, color: p.color, boot, layout: opts.layout || '' } : { k: 'full', p: m.p });
       return;
     }
     const p = players.find(q => q && q.id === m.p);
@@ -2598,6 +2564,14 @@ async function host(opts = {}) {
   const ui = panel(api, opts);
   const relay = await Relay.open(secret, 'host', m => onMessage(m), up => { if (up) relay.send({ k: 'who', boot }); changed(); });
   changed();
+  const listen = () => loadPeer().then(() => {
+    const peer = new Peer(relay.hostId, peerOpts());
+    peer.on('open', () => { peerUp = true; changed(); });
+    peer.on('connection', c => c.on('data', d => { if (d && typeof d === 'object') onMessage(d, x => c.open && c.send(x)); }));
+    peer.on('disconnected', () => { peerUp = false; changed(); if (!peer.destroyed) setTimeout(() => { if (!peer.destroyed) peer.reconnect(); }, 1500); });
+    peer.on('error', e => { if (['unavailable-id', 'network', 'server-error', 'socket-error', 'socket-closed'].includes(e.type) && !peer.open) { peer.destroy(); setTimeout(listen, 1500); } });
+  }).catch(() => setTimeout(listen, 5000));
+  if (PEER) listen();
   api.show = ui.show; api.hide = ui.hide;
   return api;
 }
@@ -2635,9 +2609,10 @@ function panel(api, opts) {
 async function pad({ secret, onState }) {
   let id; try { id = sessionStorage.getItem('phonepad-id'); } catch {}
   if (!id) { id = rand(9); try { sessionStorage.setItem('phonepad-id', id); } catch {} }
-  let relay = { fast: false, up: false };
+  let relay = { up: false, send() {} }, peer = null, conn = null, dialled = 0;
+  const born = Date.now();
   const st = { status: 'connecting', slot: null, color: null, direct: false, ms: null };
-  const emit = () => onState({ ...st, linking: st.status === 'playing' && !st.direct && !relay.fast });
+  const emit = () => onState({ ...st, linking: st.status === 'playing' && !st.direct && !relay.up });
   let boot = null, lastPong = 0, dc = null, pc = null, offerId = null, tries = 0, nextTry = 0;
   const taps = new Array(17).fill(0);
   let n = Date.now() * 1000, buttons = 0, axes = [0, 0, 0, 0], dirty = false, lastSent = 0, changedAt = 0;
@@ -2660,15 +2635,44 @@ async function pad({ secret, onState }) {
   relay = await Relay.open(secret, 'pad', receive, up => { if (up && st.status !== 'playing') setTimeout(() => relay.send({ k: 'hello', p: id })); if (!up && !st.direct) { st.status = 'connecting'; emit(); } });
 
   function closeDirect() {
-    const old = pc; pc = dc = null; if (st.direct) { st.direct = false; st.ms = null; } if (old) old.close();
+    const old = pc, oc = conn; pc = dc = conn = null; if (oc) oc.close(); if (st.direct) { st.direct = false; st.ms = null; } if (old) old.close();
+  }
+  // The PeerJS way in. Its connection does everything the direct link does.
+  function dial() {
+    if (!PEER || conn || st.direct || Date.now() - dialled < 3000) return;
+    dialled = Date.now();
+    loadPeer().then(() => {
+      if (!peer || peer.destroyed) {
+        const mine = peer = new Peer(peerOpts());
+        mine.on('error', e => { conn = null; if (e.type !== 'peer-unavailable') mine.destroy(); });
+        mine.on('disconnected', () => { if (!st.direct) mine.destroy(); });
+      }
+      const go = () => {
+        if (conn || st.direct) return;
+        const c = conn = peer.connect(relay.hostId, { reliable: false, serialization: 'json' });
+        const lost = () => { if (conn !== c) return; closeDirect(); lastPong = Math.min(lastPong, Date.now() - 4500); emit(); };
+        setTimeout(() => { if (conn === c && !c.open) lost(); }, 12000);
+        c.on('open', () => {
+          if (conn !== c) return c.close();
+          if (pc) { const old = pc; pc = null; old.close(); }
+          dc = { get readyState() { return c.open ? 'open' : 'closed'; }, send: d => c.send(JSON.parse(d)) };
+          st.direct = true; st.ms = null; lastPong = Date.now();
+          if (st.status !== 'playing') st.status = 'waiting';
+          c.send({ k: 'hello', p: id, s: secret }); emit();
+        });
+        c.on('data', d => { if (conn === c && d && typeof d === 'object') receive(d); });
+        c.on('close', lost); c.on('error', lost);
+      };
+      peer.open ? go() : peer.once('open', go);
+    }).catch(() => {});
   }
   async function tryDirect() {
-    if (!window.RTCPeerConnection || tries >= 4) return;
+    if (!window.RTCPeerConnection || tries >= 4 || !relay.up || conn) return;
     nextTry = Date.now() + 8000 * ++tries;
     closeDirect();
     const my = pc = new RTCPeerConnection({ iceServers: ICE }), o = offerId = rand(6);
     const ch = my.createDataChannel('pad', { ordered: false, maxRetransmits: 0 });
-    ch.onopen = () => { if (pc === my) { dc = ch; st.direct = true; st.ms = null; tries = 0; emit(); } };
+    ch.onopen = () => { if (pc === my && !st.direct) { dc = ch; st.direct = true; st.ms = null; tries = 0; emit(); } };
     ch.onclose = () => { if (pc === my) { closeDirect(); nextTry = 0; lastPong = Math.min(lastPong, Date.now() - 4500); emit(); } };
     ch.onmessage = e => { try { receive(JSON.parse(e.data)); } catch {} };
     try {
@@ -2686,7 +2690,8 @@ async function pad({ secret, onState }) {
     send({ k: 'in', p: id, n: ++n, b: buttons, c: taps.map(v => v.toString(16)).join(''), a: axes.map(v => Math.round(v * 1000) / 1000) });
   }
   setInterval(() => {
-    if (st.status !== 'playing') { if (relay.up) { if (st.status === 'connecting') { st.status = 'waiting'; emit(); } relay.send({ k: 'hello', p: id }); } return; }
+    if (!st.direct && Date.now() - born > 1500 && (!relay.up || (st.status === 'playing' && tries >= 2))) dial();
+    if (st.status !== 'playing') { if (st.direct) dc.send(JSON.stringify({ k: 'hello', p: id, s: secret })); else if (relay.up) { if (st.status === 'connecting') { st.status = 'waiting'; emit(); } relay.send({ k: 'hello', p: id }); } return; }
     send({ k: 'ping', p: id, t: performance.now() });
     const quiet = Date.now() - lastPong;
     if (quiet > 2500 && st.direct) { closeDirect(); nextTry = Date.now() + 3000; emit(); }

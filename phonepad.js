@@ -2397,7 +2397,7 @@ class Relay {
         msg = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: data.slice(0, 12) }, r.key, data.slice(12))));
       } catch { return; }            // not ours
       onMessage(msg);
-    }, () => onState(r.up)));
+    }, () => setTimeout(() => onState(r.up))));
     return r;
   }
   get up() { return this.links.some(l => l.up); }
@@ -2448,12 +2448,15 @@ async function host(opts = {}) {
 
   const newPlayer = (id, slot) => ({
     id, slot, index: -1, live: false, seq: 0, seen: 0, buttons: 0, axes: [0, 0, 0, 0], stamp: 0, color: COLORS[slot], direct: false,
+    until: new Array(17).fill(0), taps: null,
+    held() { const now = performance.now(); return this.until.reduce((b, t, i) => t > now ? b | 1 << i : b, this.buttons); },
     snapshot() {
+      const held = this.held();
       return {
         id: 'PhonePad (STANDARD GAMEPAD)', index: this.index, connected: this.live, mapping: 'standard',
         timestamp: this.stamp, axes: this.axes.slice(),
         buttons: Array.from({ length: 17 }, (_, i) => {
-          const on = !!(this.buttons >> i & 1); return { pressed: on, touched: on, value: on ? 1 : 0 };
+          const on = !!(held >> i & 1); return { pressed: on, touched: on, value: on ? 1 : 0 };
         }),
       };
     },
@@ -2467,16 +2470,23 @@ async function host(opts = {}) {
     }
     return null;
   };
-  const apply = (p, buttons, axes) => {
-    if (opts.keys) keys(p, buttons, axes);
-    p.buttons = buttons; p.axes = axes; p.stamp = performance.now();
+  const HOLD_MS = 34;                 // shortest press a game can see: two frames at 60 fps
+  const apply = (p, buttons, axes, taps) => {
+    const now = performance.now();
+    for (let i = 0; i < 17; i++) {
+      const fresh = taps && p.taps ? taps[i] !== p.taps[i] : (buttons & ~p.buttons) >> i & 1;
+      if (fresh) p.until[i] = now + HOLD_MS;
+    }
+    if (taps) p.taps = taps;
+    p.buttons = buttons; p.axes = axes; p.stamp = now;
+    if (opts.keys) { keys(p, p.held(), axes); clearTimeout(p.keyT); p.keyT = setTimeout(() => keys(p, p.held(), p.axes), HOLD_MS + 2); }
   };
 
   async function onMessage(m, reply) {
     if (typeof m.p !== 'string') return;
     if (m.k === 'hello') {
       const p = find(m.p);
-      relay.send(p ? { k: 'welcome', p: m.p, slot: p.slot, color: p.color, boot } : { k: 'full', p: m.p });
+      relay.send(p ? { k: 'welcome', p: m.p, slot: p.slot, color: p.color, boot, layout: opts.layout || '' } : { k: 'full', p: m.p });
       return;
     }
     const p = players.find(q => q && q.id === m.p);
@@ -2486,7 +2496,7 @@ async function host(opts = {}) {
       p.seq = m.n; p.seen = Date.now();
       if (!p.live) { p.live = true; navigator.getGamepads(); fire('gamepadconnected', p.snapshot()); changed(); }
       if (p.direct !== !!reply) { p.direct = !!reply; changed(); }
-      apply(p, m.b | 0, [0, 1, 2, 3].map(i => Math.max(-1, Math.min(1, +m.a[i] || 0))));
+      apply(p, m.b | 0, [0, 1, 2, 3].map(i => Math.max(-1, Math.min(1, +m.a[i] || 0))), typeof m.c === 'string' && m.c.length === 17 ? m.c : null);
     } else if (m.k === 'ping') {
       const pong = { k: 'pong', p: m.p, t: m.t, boot };
       reply ? reply(pong) : relay.send(pong);
@@ -2536,7 +2546,7 @@ async function host(opts = {}) {
   }
 
   const ui = panel(api, opts);
-  const relay = await Relay.open(secret, 'host', m => onMessage(m), changed);
+  const relay = await Relay.open(secret, 'host', m => onMessage(m), up => { if (up) relay.send({ k: 'who', boot }); changed(); });
   changed();
   api.show = ui.show; api.hide = ui.hide;
   return api;
@@ -2578,14 +2588,16 @@ async function pad({ secret, onState }) {
   const st = { status: 'connecting', slot: null, color: null, direct: false, ms: null };
   const emit = () => onState({ ...st });
   let boot = null, lastPong = 0, dc = null, pc = null, offerId = null, tries = 0, nextTry = 0;
+  const taps = new Array(17).fill(0);
   let n = Date.now() * 1000, buttons = 0, axes = [0, 0, 0, 0], dirty = false, lastSent = 0, changedAt = 0;
 
   const receive = m => {
+    if (m.k === 'who' && m.boot !== boot) { closeDirect(); st.status = 'waiting'; emit(); relay.send({ k: 'hello', p: id }); return; }
     if (m.p !== id) return;
     if (m.k === 'full') { st.status = 'full'; emit(); }
     else if (m.k === 'welcome') {
       if (boot !== m.boot) { boot = m.boot; tries = 0; nextTry = 0; closeDirect(); }
-      Object.assign(st, { status: 'playing', slot: m.slot, color: m.color }); lastPong = Date.now(); emit();
+      Object.assign(st, { status: 'playing', slot: m.slot, color: m.color, layout: m.layout }); lastPong = Date.now(); emit();
       dirty = true; flush(true); if (!st.direct && !pc) tryDirect();
     } else if (m.k === 'pong') {
       if (m.boot !== boot) { st.status = 'waiting'; emit(); return; }   // car page was reloaded
@@ -2620,7 +2632,7 @@ async function pad({ secret, onState }) {
     const now = performance.now(), gap = st.direct ? 6 : 33, wait = lastSent + gap - now;
     if (wait > 0 && !urgent) { timer = timer || setTimeout(() => { timer = null; flush(); }, wait); return; }
     lastSent = now; dirty = false;
-    send({ k: 'in', p: id, n: ++n, b: buttons, a: axes.map(v => Math.round(v * 1000) / 1000) });
+    send({ k: 'in', p: id, n: ++n, b: buttons, c: taps.map(v => v.toString(16)).join(''), a: axes.map(v => Math.round(v * 1000) / 1000) });
   }
   setInterval(() => {
     if (st.status !== 'playing') { if (relay.up) { if (st.status === 'connecting') { st.status = 'waiting'; emit(); } relay.send({ k: 'hello', p: id }); } return; }
@@ -2644,7 +2656,7 @@ async function pad({ secret, onState }) {
   });
   emit();
   return {
-    button(i, on) { const b = on ? buttons | 1 << i : buttons & ~(1 << i); if (b !== buttons) { buttons = b; changedAt = performance.now(); flush(true); } },
+    button(i, on) { const b = on ? buttons | 1 << i : buttons & ~(1 << i); if (b !== buttons) { if (on) taps[i] = (taps[i] + 1) & 15; buttons = b; changedAt = performance.now(); flush(true); } },
     axis(i, x, y) { if (axes[i] !== x || axes[i + 1] !== y) { axes[i] = x; axes[i + 1] = y; changedAt = performance.now(); flush(!x && !y); } },
   };
 }
@@ -2652,7 +2664,7 @@ async function pad({ secret, onState }) {
 window.PhonePad = { host, pad, store };
 const me = document.currentScript;
 if (me && !me.hasAttribute('data-manual')) {
-  const go = () => { window.PhonePad.ready = host({ base: me.src, keys: me.dataset.keys, controller: me.dataset.controller }); };
+  const go = () => { window.PhonePad.ready = host({ base: me.src, keys: me.dataset.keys, controller: me.dataset.controller, layout: me.dataset.layout }); };
   document.body ? go() : addEventListener('DOMContentLoaded', go);
 }
 })();

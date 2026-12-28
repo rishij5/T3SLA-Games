@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Canyon Flip</title>
+<style>
+*{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:#cfe6df;color:#3a1c28;font:600 20px/1.35 system-ui,sans-serif;touch-action:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#hud{position:fixed;left:28px;top:20px;font-size:22px;font-variant-numeric:tabular-nums}#hud b{display:block;font-size:44px;line-height:1.05}
+#pop{position:fixed;left:0;right:0;top:22%;text-align:center;font-size:56px;font-weight:850;opacity:0;transition:opacity .25s}#pop.on{opacity:1;transition:none}
+.sheet{position:fixed;inset:0;overflow:auto;padding:48px 6vw;background:#cfe6dfe8}.sheet>div{max-width:980px;margin:0 auto}
+h1{font-size:64px;line-height:1;margin:0 0 10px;font-weight:900}p{margin:0 0 26px;max-width:46ch;font-weight:500}
+#levels{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;padding-right:0}@media(max-width:900px){#levels{grid-template-columns:repeat(2,1fr)}}
+button{font:inherit;color:inherit;border:0;border-radius:16px;background:#fff8ea;min-height:64px;padding:14px 20px;text-align:left;cursor:pointer}
+button small{display:block;font-size:16px;font-weight:500;opacity:.8}button:focus,button.sel{outline:5px solid #0b7a80;outline-offset:2px}.go{background:#0b7a80;color:#fff}.go:focus,.go.sel{outline-color:#3a1c28}
+.st{letter-spacing:3px;color:#b8431f}.st i{font-style:normal;opacity:.25}
+#end>div{padding-top:8vh}#end b{font-size:72px;line-height:1.05;display:block;font-variant-numeric:tabular-nums}#end .st{font-size:52px}.row{display:flex;gap:14px;margin-top:24px}
+#touch button{position:fixed;bottom:24px;width:130px;height:110px;text-align:center;background:#fff8eacc}
+[hidden]{display:none!important}
+</style></head><body>
+<canvas></canvas>
+<div id="hud" hidden><b></b><span></span></div><div id="pop"></div>
+<div id="touch" hidden><button data-t="back" style="left:24px">Lean back</button><button data-t="fwd" style="left:168px">Lean forward</button><button data-t="brake" style="right:168px">Brake</button><button data-t="gas" style="right:24px">Gas</button></div>
+<div class="sheet" id="menu"><div><h1>Canyon Flip</h1><p>Reach the flag fast. Each full flip takes half a second off your time.</p><div id="levels"></div><div class="row"><button id="home">All games</button></div></div></div>
+<div class="sheet" id="end" hidden><div><span id="ename"></span><b></b><div class="st"></div><p id="enote"></p><div class="row"><button class="go" id="next">Next level</button><button id="again">Ride again</button><button id="tomenu">Levels</button></div></div></div>
+<script src="bike-sim.js"></script>
+<script src="phonepad.js" data-layout="bike"></script>
+<script>
+const S = BikeSim, $ = q => document.querySelector(q), cv = $('canvas'), g = cv.getContext('2d', { alpha: false, desynchronized: true });
+const PAR = [12.6, 14.6, 13.9, 14.6, 10.1, 16.4, 11.5, 21.6];
+const stars = (i, t) => t <= PAR[i] * 1.12 ? 3 : t <= PAR[i] * 1.5 ? 2 : 1, starHTML = n => '★'.repeat(n) + '<i>' + '★'.repeat(3 - n) + '</i>';
+let best = {}; try { best = JSON.parse(localStorage.getItem('canyonflip') || '{}'); } catch {}
+const levels = S.LEVELS.map(S.build);
+let W, H, Z, scale = 1; const fit = () => { W = innerWidth; H = innerHeight; const k = Math.min(devicePixelRatio || 1, 1280 / W) * scale; cv.width = W * k; cv.height = H * k; Z = Math.min(H / 640, W / 900); }; fit(); addEventListener('resize', fit);
+
+/* ---- input: keyboard, touch, and anything in the Gamepad API (phones included), read right before each step ---- */
+const key = {}, touch = {};
+addEventListener('keydown', e => { if (/^(Arrow|Space|Enter|Escape)/.test(e.code)) e.preventDefault(); if (!e.repeat) { key[e.code] = 1; if (state !== 'ride') nav({ ArrowLeft: -1, ArrowRight: 1, ArrowUp: -4, ArrowDown: 4 }[e.code] || 0, e.code === 'Enter' || e.code === 'Space'); else if (e.code === 'KeyR') retry(); else if (e.code === 'Escape') menu(); } });
+addEventListener('keyup', e => { key[e.code] = 0; }); addEventListener('blur', () => { for (const k in key) key[k] = 0; });
+document.querySelectorAll('[data-t]').forEach(b => { b.onpointerdown = e => { b.setPointerCapture(e.pointerId); touch[b.dataset.t] = 1; }; b.onpointerup = b.onpointercancel = () => { touch[b.dataset.t] = 0; }; });
+let was = 0, padCount = 0;
+function read() {
+  let gas = key.ArrowUp || key.KeyW || touch.gas, brake = key.ArrowDown || key.KeyS || touch.brake, lean = (key.ArrowRight || key.KeyD || touch.fwd ? 1 : 0) - (key.ArrowLeft || key.KeyA || touch.back ? 1 : 0), m = 0, n = 0;
+  for (const p of navigator.getGamepads()) {
+    if (!p) continue; n++;
+    const b = i => p.buttons[i] && p.buttons[i].pressed;
+    gas = gas || b(7) || b(0); brake = brake || b(6) || b(2);
+    const x = Math.abs(p.axes[0]) > .15 ? p.axes[0] : 0; lean += x + (b(15) ? 1 : 0) - (b(14) ? 1 : 0);
+    [[3, 1], [9, 2], [7, 4], [0, 4], [14, 8], [15, 16], [12, 32], [13, 64], [6, 64]].forEach(([i, v]) => { if (b(i)) m |= v; });
+    if (x < -.5) m |= 8; if (x > .5) m |= 16;
+  }
+  const hit = m & ~was; was = m; padCount = n;
+  if (state === 'ride') { if (hit & 1) retry(); if (hit & 2) menu(); }
+  else if (hit) nav(hit & 8 ? -1 : hit & 16 ? 1 : hit & 32 ? -4 : hit & 64 ? 4 : 0, hit & 4);
+  return { gas: !!gas, brake: !!brake, lean: Math.max(-1, Math.min(1, lean)) };
+}
+
+/* ---- screens ---- */
+let state = 'menu', idx = 0, ride = null, bits = [], camX = 0, camY = 0, shake = 0, popT;
+function nav(d, ok) {
+  const list = [...(state === 'menu' ? $('#menu') : $('#end')).querySelectorAll('button')]; let i = list.findIndex(b => b.classList.contains('sel'));
+  if (ok) { (list[i] || list[0]).click(); return; } if (!d) return;
+  if (state === 'end') d = Math.sign(d);
+  i = Math.max(0, Math.min(list.length - 1, i + d)); select(list[i]);
+}
+function select(b) { document.querySelectorAll('.sel').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); b.scrollIntoView({ block: 'nearest' }); }
+function menu() {
+  state = 'menu'; ride = null; $('#menu').hidden = false; $('#end').hidden = $('#hud').hidden = true;
+  $('#levels').innerHTML = levels.map((l, i) => `<button data-l="${i}">${i + 1}. ${l.name}<small>${best[i] ? `<span class="st">${starHTML(stars(i, best[i]))}</span> ${best[i].toFixed(2)} s` : 'Not finished yet'}</small></button>`).join('');
+  document.querySelectorAll('[data-l]').forEach(b => { b.onclick = () => start(+b.dataset.l); }); select(document.querySelector(`[data-l="${idx}"]`));
+}
+function start(i) { idx = i; ride = new S.Ride(levels[i]); bits = []; camX = ride.r.x; camY = ride.r.y; state = 'ride'; $('#menu').hidden = $('#end').hidden = true; $('#hud').hidden = false; sound(); }
+function retry() { if (ride && !ride.done) ride.spawn(); }
+function finish() {
+  const t = ride.time, old = best[idx]; if (!old || t < old) { best[idx] = t; try { localStorage.setItem('canyonflip', JSON.stringify(best)); } catch {} }
+  state = 'end'; $('#ename').textContent = levels[idx].name; $('#end b').textContent = t.toFixed(2) + ' s'; $('#end .st').innerHTML = starHTML(stars(idx, t));
+  $('#enote').textContent = (ride.flips ? `${ride.flips} flip${ride.flips > 1 ? 's' : ''} saved you ${(ride.flips * .5).toFixed(1)} s. ` : '') + (!old ? 'First finish.' : t < old ? 'New best time.' : `Your best is ${old.toFixed(2)} s.`);
+  $('#next').hidden = idx === levels.length - 1; $('#end').hidden = false; select($(idx === levels.length - 1 ? '#again' : '#next'));
+}
+$('#next').onclick = () => start(idx + 1); $('#again').onclick = () => start(idx); $('#tomenu').onclick = menu; $('#home').onclick = () => { location.href = './'; };
+const pop = t => { const p = $('#pop'); p.textContent = t; p.className = 'on'; clearTimeout(popT); popT = setTimeout(() => { p.className = ''; }, 700); };
+
+/* ---- sound ---- */
+let ac, osc, vol;
+function sound() { if (ac) { ac.resume(); return; } try { ac = new AudioContext(); osc = ac.createOscillator(); osc.type = 'sawtooth'; const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 520; vol = ac.createGain(); vol.gain.value = 0; osc.connect(f).connect(vol).connect(ac.destination); osc.start(); } catch {} }
+function blip(a, b, d, type = 'square', v = .08) { if (!ac || ac.state !== 'running') return; const o = ac.createOscillator(), q = ac.createGain(), t = ac.currentTime; o.type = type; o.frequency.setValueAtTime(a, t); o.frequency.exponentialRampToValueAtTime(b, t + d); q.gain.setValueAtTime(v, t); q.gain.exponentialRampToValueAtTime(.001, t + d); o.connect(q).connect(ac.destination); o.start(); o.stop(t + d); }
+addEventListener('pointerdown', () => ac && ac.resume());
+
+/* ---- drawing ---- */
+const mesa = (seed, n) => Array.from({ length: n }, (_, i) => { const r = Math.abs(Math.sin(i * 12.9 + seed) * 43758.5) % 1, s = Math.abs(Math.sin(i * 7.7 + seed * 3) * 9631.7) % 1; return [r, s]; });
+const far = mesa(1, 24), mid = mesa(5, 24);
+function ridge(list, par, base, hgt, step, col) {
+  const off = camX * par, first = Math.floor((off - W) / step); g.fillStyle = col; g.beginPath(); g.moveTo(0, H);
+  for (let i = first; i < first + Math.ceil(2 * W / step) + 3; i++) { const [a, b] = list[((i % 24) + 24) % 24], x = i * step - off + W / 2, top = base - hgt * (.25 + a * .75), w = step * (.45 + b * .4); g.lineTo(x, base); g.lineTo(x + step * .08, top); g.lineTo(x + w, top); g.lineTo(x + w + step * .07, base - hgt * .1); }
+  g.lineTo(W, H); g.fill();
+}
+function wheel(p, r, a) { g.save(); g.translate(p.x, p.y); g.rotate(a); g.fillStyle = '#231119'; g.beginPath(); g.arc(0, 0, r, 0, 7); g.fill(); g.fillStyle = '#f3e3c8'; g.beginPath(); g.arc(0, 0, r * .58, 0, 7); g.fill(); g.strokeStyle = '#231119'; g.lineWidth = 2; g.beginPath(); for (let i = 0; i < 3; i++) { const t = i * Math.PI / 3; g.moveTo(Math.cos(t) * r * .6, Math.sin(t) * r * .6); g.lineTo(-Math.cos(t) * r * .6, -Math.sin(t) * r * .6); } g.stroke(); g.restore(); }
+const poly = (c, ...p) => { g.fillStyle = c; g.beginPath(); p.forEach(q => g.lineTo(q[0], q[1])); g.closePath(); g.fill(); };
+const line = (c, w, ...p) => { g.strokeStyle = c; g.lineWidth = w; g.beginPath(); p.forEach(q => g.lineTo(q[0], q[1])); g.stroke(); };
+function bike(R, inp) {
+  const roll = R.r.x / S.WR; wheel(R.r, S.WR, roll); wheel(R.f, S.WR, R.f.x / S.WR);
+  g.save(); g.translate((R.r.x + R.f.x) / 2, (R.r.y + R.f.y) / 2); g.rotate(R.angle); g.lineCap = g.lineJoin = 'round';
+  line('#7d5a4a', 5, [-31, 0], [-6, -8]); line('#7d5a4a', 5, [31, 0], [19, -31]);
+  poly('#0b7a80', [-40, -27], [-12, -23], [2, -29], [20, -29], [24, -20], [10, -6], [-10, -5], [-16, -16]); poly('#f3e3c8', [30, -21], [47, -14], [44, -10], [26, -17]); line('#231119', 4, [19, -31], [12, -38]);
+  const l = R.dead ? 0 : inp.lean * 5;
+  line('#e9a21b', 8, [-14, -27], [0, -20], [-4, -8]); line('#e9a21b', 11, [-14, -28], [-6 + l, -45]); line('#e9a21b', 6, [-5 + l, -44], [5, -35], [13, -38]);
+  g.fillStyle = '#b8431f'; g.beginPath(); g.arc(-2 + l, -55, 10.5, 0, 7); g.fill(); poly('#231119', [2 + l, -60], [9 + l, -57], [8 + l, -50], [1 + l, -51]); g.restore();
+}
+function draw(inp) {
+  const s = g.createLinearGradient(0, 0, 0, H); s.addColorStop(0, '#a9d6d3'); s.addColorStop(1, '#f8e3bd'); g.setTransform(cv.width / W, 0, 0, cv.height / H, 0, 0); g.fillStyle = s; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#fff3cf'; g.beginPath(); g.arc(W * .78, H * .24, H * .075, 0, 7); g.fill();
+  ridge(far, .05, H * .8, H * .34, 260, '#eec39a'); ridge(mid, .13, H * .95, H * .36, 360, '#dc8a63');
+  const L = levels[ride ? idx : 0], t = ride ? ride.t : 0, vw = W / Z, vh = H / Z, x0 = camX - vw * .36, y0 = camY - vh * .56, x1 = x0 + vw, y1 = y0 + vh;
+  const sx = shake ? (Math.random() - .5) * shake : 0, sy = shake ? (Math.random() - .5) * shake : 0, k = cv.width / W * Z; g.setTransform(k, 0, 0, k, (-x0 + sx) * k, (-y0 + sy) * k); g.lineJoin = 'round';
+  for (const l of L.loops) if (Math.abs(l.x - camX) < vw) { g.strokeStyle = '#8f3a33'; g.lineWidth = 16; g.beginPath(); g.arc(l.x, l.y, l.r + 8, 0, 7); g.stroke(); }
+  for (const p of L.polys) {
+    if (p[p.length - 1][0] < x0 || p[0][0] > x1) continue; const vis = p.filter((q, i) => (p[i + 1] || q)[0] > x0 - 40 && (p[i - 1] || q)[0] < x1 + 40); if (vis.length < 2) continue;
+    const e = vis[vis.length - 1]; g.fillStyle = '#54232f'; g.beginPath(); g.moveTo(vis[0][0], y1 + 60); vis.forEach(q => g.lineTo(q[0], q[1])); g.lineTo(e[0], y1 + 60); g.fill();
+    g.strokeStyle = '#f08a4b'; g.lineWidth = 7; g.beginPath(); vis.forEach(q => g.lineTo(q[0], q[1] + 3)); g.stroke();
+  }
+  L.planks.forEach((p, i) => { if (p.x2 < x0 || p.x1 > x1) return; const d = ride && ride.gone[i] != null ? Math.max(0, t - ride.gone[i] - .22) : 0; if (d > 1.5) return; g.fillStyle = '#a4643c'; g.fillRect(p.x1 + 1, p.y + d * d * 900, 43, 12); });
+  for (const l of L.lifts) { const y = S.liftY(l, t); g.fillStyle = '#7d5a4a'; g.fillRect((l.x1 + l.x2) / 2 - 7, y, 14, y1 - y + 60); g.fillStyle = '#0b7a80'; g.fillRect(l.x1, y, l.x2 - l.x1, 16); }
+  for (const z of L.pads) if (z.x < x1 && z.x + z.w > x0) { if (z.k === 'boost') { for (let i = 0; i < 3; i++) { const x = z.x + 10 + i * 27; poly((Math.floor(t * 9) - i) % 3 ? '#fff3cf' : '#0b7a80', [x, z.y - 1], [x + 14, z.y - 1], [x + 24, z.y + 7], [x + 14, z.y + 15], [x, z.y + 15], [x + 10, z.y + 7]); } } else { g.fillStyle = '#e9a21b'; g.fillRect(z.x, z.y - 9, z.w, 9); line('#231119', 4, [z.x + 14, z.y], [z.x + z.w - 14, z.y - 8]); } }
+  for (const z of L.hazards) {
+    if (z.k === 'spikes') { if (z.x < x1 && z.x + z.w > x0) for (let x = z.x + 3; x < z.x + z.w - 8; x += 15) poly('#e9e2d6', [x, z.y], [x + 7, z.y - 20], [x + 14, z.y]); continue; }
+    const [x, y] = S.sawPos(z, t); if (x < x0 - 200 || x > x1 + 200) continue; line('#7d5a4a', 5, [z.x - z.ax, z.y - z.ay], [z.x + z.ax, z.y + z.ay]);
+    g.save(); g.translate(x, y); g.rotate(t * 9); g.fillStyle = '#e9e2d6'; g.beginPath(); for (let i = 0; i < 20; i++) { const a = i / 20 * Math.PI * 2, q = i % 2 ? z.r : z.r * .8; g.lineTo(Math.cos(a) * q, Math.sin(a) * q); } g.fill(); g.fillStyle = '#b8431f'; g.beginPath(); g.arc(0, 0, z.r * .3, 0, 7); g.fill(); g.restore();
+  }
+  L.checks.forEach((c, i) => { if (i && c.x > x0 && c.x < x1) { const on = ride && ride.check >= i; line('#3a1c28', 5, [c.x, c.y], [c.x, c.y - 90]); poly(on ? '#0b7a80' : '#fff8ea', [c.x, c.y - 90], [c.x + 44, c.y - 76], [c.x, c.y - 60]); } });
+  if (L.end < x1 + 60) { const s = L.segs.find(q => q.x2 >= L.end), y = s ? s.y1 : 0; line('#3a1c28', 6, [L.end, y], [L.end, y - 130]); for (let a = 0; a < 5; a++) for (let b = 0; b < 3; b++) { g.fillStyle = (a + b) % 2 ? '#3a1c28' : '#fff8ea'; g.fillRect(L.end + a * 15, y - 130 + b * 15, 15, 15); } }
+  for (const b of bits) { g.globalAlpha = Math.max(0, b.l); g.fillStyle = b.c; g.fillRect(b.x - b.s / 2, b.y - b.s / 2, b.s, b.s); } g.globalAlpha = 1;
+  if (ride) bike(ride, inp);
+}
+const puff = (x, y, n, c, v) => { for (let i = 0; i < n && bits.length < 140; i++) bits.push({ x, y, vx: (Math.random() - .5) * v, vy: -Math.random() * v * .7, l: .5 + Math.random() * .4, s: 4 + Math.random() * 7, c }); };
+
+/* ---- loop ---- */
+let last = performance.now(), acc = 0, slow = 0, lastTxt = '';
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  // If the car can't keep up, draw fewer pixels before anything starts to feel slow.
+  slow = slow * .97 + dt * .03; if (slow > .021 && scale > .55 && now > 4000) { scale -= .15; slow = .016; fit(); }
+  const inp = read();
+  if (state === 'ride' && ride) {
+    for (acc += dt; acc >= S.DT; acc -= S.DT) ride.step(inp);
+    for (const e of ride.events.splice(0)) {
+      if (e === 'crash') { shake = 22; puff(ride.h.x, ride.h.y, 26, '#b8431f', 420); blip(190, 40, .35, 'sawtooth', .16); }
+      if (e === 'flip') { pop('Flip  −0.5 s'); blip(520, 1040, .18); } if (e === 'check') blip(660, 880, .12); if (e === 'boost') blip(220, 700, .25, 'sawtooth', .07); if (e === 'spring') blip(260, 900, .2, 'sine', .14);
+      if (e === 'land') { puff(ride.r.x, ride.r.y + 14, 10, '#f08a4b', 200); shake = 5; } if (e === 'done') { blip(520, 1560, .5, 'triangle', .14); finish(); }
+    }
+    if (inp.gas && ride.r.g && Math.random() < .5) puff(ride.r.x - 12, ride.r.y + 12, 1, '#f08a4b', 90);
+    const look = Math.max(-60, Math.min(190, ride.r.vx * .2)), m = 1 - Math.exp(-7 * dt); camX += ((ride.r.x + ride.f.x) / 2 + look - camX) * m; camY += ((ride.r.y + ride.f.y) / 2 - camY) * m;
+    const txt = ride.time.toFixed(1); if (txt !== lastTxt) { $('#hud b').textContent = lastTxt = txt; $('#hud span').textContent = levels[idx].name + (ride.flips ? ` · ${ride.flips} flip${ride.flips > 1 ? 's' : ''}` : ''); }
+  }
+  if (vol) { const on = state === 'ride' && ride && !ride.dead; vol.gain.setTargetAtTime(on ? (inp.gas ? .05 : .022) : 0, ac.currentTime, .05); if (ride) osc.frequency.setTargetAtTime(48 + ride.speed * .13 + (inp.gas ? 14 : 0), ac.currentTime, .04); }
+  $('#touch').hidden = !(state === 'ride' && !padCount && navigator.maxTouchPoints > 0);
+  for (const b of bits) { b.x += b.vx * dt; b.y += b.vy * dt; b.vy += 700 * dt; b.l -= dt * 1.3; } bits = bits.filter(b => b.l > 0); shake = shake > .5 ? shake * Math.exp(-9 * dt) : 0;
+  draw(inp);
+}
+menu(); requestAnimationFrame(frame);
+</script></body></html>

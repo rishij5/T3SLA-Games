@@ -29,6 +29,12 @@ main{position:absolute;inset:0;padding:max(10px,env(safe-area-inset-top)) max(16
  main{grid-template:auto auto 1fr/1fr 1fr;grid-template-areas:"mid mid" "sl sr" "l r";gap:14px}
  .mid{width:auto;flex-direction:row;align-items:center}.mid .k{padding:0 12px}
  .l .stick{left:auto;right:0;top:auto;bottom:4%}.l .quad{right:0;top:4%;bottom:auto}.r .stick{bottom:4%}.r .quad{right:auto;left:0;top:4%}}
+#bike{display:none;position:absolute;inset:0;padding:inherit;gap:12px;grid-template:auto 1fr/1fr 1fr 1fr 1fr;grid-template-areas:"re st st me" "le ri br ga"}
+#bike{padding:max(10px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+.bike #bike{display:grid}.bike main{display:none}
+#bike .k{border-radius:26px;font-size:clamp(17px,3vw,26px);align-content:center;gap:2px}#bike .k small{font-size:14px;font-weight:500;opacity:.75}#bike svg{width:54px;height:54px;fill:none;stroke:currentColor;stroke-width:4;stroke-linecap:round;stroke-linejoin:round}
+#bike .t{min-height:52px;font-size:16px;border-radius:16px}#stat2{grid-area:st;align-self:center;text-align:center;color:#b4bac3;font-size:14px}#stat2 b{display:block;color:var(--me);font-size:18px}
+@media(orientation:portrait){#bike{grid-template:auto 1fr 1.4fr/1fr 1fr;grid-template-areas:"st st" "le ri" "br ga"}#bike .t{position:absolute;top:max(10px,env(safe-area-inset-top));width:104px}#bike [data-b="3"]{left:16px}#bike [data-b="9"]{right:16px}#stat2{min-height:52px}}
 #msg{position:absolute;inset:0;background:#1b1d21;display:grid;place-content:center;text-align:center;padding:32px;font-size:20px;gap:10px}#msg p{margin:0;max-width:30ch}#msg p+p{font-size:16px;font-weight:500;color:#b4bac3}[hidden]{display:none!important}
 </style></head><body>
 <main>
@@ -38,6 +44,12 @@ main{position:absolute;inset:0;padding:max(10px,env(safe-area-inset-top)) max(16
  <div class="half l"><div class="stick" data-a="0"><i></i></div><div class="quad dpad" data-q="12,13,14,15"><div class="k">▲</div><div class="k">▼</div><div class="k">◀</div><div class="k">▶</div></div></div>
  <div class="half r"><div class="quad face" data-q="3,0,2,1"><div class="k">Y</div><div class="k">A</div><div class="k">X</div><div class="k">B</div></div><div class="stick" data-a="2"><i></i></div></div>
 </main>
+<div id="bike">
+ <div class="k t" data-b="3" style="grid-area:re">Retry</div><div id="stat2"><b></b><span></span></div><div class="k t" data-b="9" style="grid-area:me">Menu</div>
+ <div class="k" data-b="14" style="grid-area:le"><svg viewBox="0 0 48 48"><path d="M12 30a14 14 0 1 1 8 9"/><path d="M5 23l7 8 8-6"/></svg>Lean back</div>
+ <div class="k" data-b="15" style="grid-area:ri"><svg viewBox="0 0 48 48"><path d="M36 30a14 14 0 1 0-8 9"/><path d="M43 23l-7 8-8-6"/></svg>Lean forward</div>
+ <div class="k" data-b="6" style="grid-area:br">Brake</div><div class="k" data-b="7" style="grid-area:ga">Gas</div>
+</div>
 <div id="msg"><p id="m1">Connecting…</p><p id="m2"></p></div>
 <script src="phonepad.js" data-manual></script>
 <script>
@@ -51,9 +63,12 @@ if (!secret) say('Scan the code on the car screen', 'Open the game in the Tesla 
 else {
   store.set('phonepad-secret', secret);
   PhonePad.pad({ secret, onState: s => {
+    document.body.classList.toggle('bike', s.layout === 'bike');
+    $('#stat2 b').textContent = s.slot == null ? '' : 'Player ' + (s.slot + 1);
     if (s.color) document.documentElement.style.setProperty('--me', s.color);
     $('#who').textContent = s.slot == null ? '' : 'Player ' + (s.slot + 1);
     $('#net').textContent = (s.direct ? 'Direct' : 'Relay') + (s.ms == null ? '' : ` ${s.ms} ms`);
+    $('#stat2 span').textContent = $('#net').textContent;
     if (s.status === 'playing') say('');
     else if (s.status === 'full') say('All four spots are taken', 'You’ll join when one opens up.');
     else if (s.status === 'waiting') say('Looking for the car', 'Keep the game open on the car screen.');

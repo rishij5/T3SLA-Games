@@ -25,6 +25,12 @@ The phone and car first meet through two free public MQTT relays (EMQX and HiveM
 
 If the phone locks or loses signal, all buttons release after about a second.
 
+## Canyon Flip
+
+`bike.html` is an original stunt bike game with eight levels. It shows its own controller on the phone: Lean back, Lean forward, Brake and Gas. Levels are at the end of `bike-sim.js`, one line each.
+
+A page picks its controller with `data-layout` on the script tag. `bike` is the only special one so far. Without it, phones show the full gamepad.
+
 ## Flash games
 
 Open `flash.html`. It runs old Flash games with the Ruffle emulator, loaded from the jsDelivr CDN, and sends the phone's buttons to them as keyboard keys.

@@ -2395,11 +2395,17 @@ class Intro {
   connect() {
     clearTimeout(this.retry);
     const ws = this.ws = new WebSocket(`${PEER}&id=${this.id}&token=${this.token}&version=1.5.5`);
+    const ready = () => {
+      if (ws !== this.ws || ws.readyState !== 1) return;
+      this.wait = 500; this.set(true);
+      clearInterval(this.beat); this.beat = setInterval(() => ws.readyState === 1 && ws.send('{"type":"HEARTBEAT"}'), 5000);
+    };
+    // A returning id gets no OPEN message from the broker, so an open socket that stays open counts too.
+    ws.onopen = () => setTimeout(ready, 1000);
     ws.onmessage = e => {
       if (ws !== this.ws) return;
       let m; try { m = JSON.parse(e.data); } catch { return; }
-      if (m.type === 'OPEN') { this.wait = 500; this.set(true); clearInterval(this.beat); this.beat = setInterval(() => ws.readyState === 1 && ws.send('{"type":"HEARTBEAT"}'), 5000); }
-      else if (m.type === 'OFFER' && m.payload && typeof m.payload.d === 'string') {
+      if (m.type === 'OPEN') ready(); else if (m.type === 'OFFER' && m.payload && typeof m.payload.d === 'string') {
         if (!this.hostId && m.src) { this.seen.delete(m.src); this.seen.set(m.src, 1); if (this.seen.size > 12) this.seen.delete(this.seen.keys().next().value); }
         try { this.onMessage(unb64(m.payload.d)); } catch {}
       }

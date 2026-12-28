@@ -69,7 +69,8 @@ else {
     $('#who').textContent = s.slot == null ? '' : 'Player ' + (s.slot + 1);
     $('#net').textContent = (s.direct ? 'Direct' : 'Relay') + (s.ms == null ? '' : ` ${s.ms} ms`);
     $('#stat2 span').textContent = $('#net').textContent;
-    if (s.status === 'playing') say('');
+    if (s.linking) say('Linking to the car…', 'If this takes more than 15 seconds, put the phone and car on the same Wi-Fi or hotspot.');
+    else if (s.status === 'playing') say('');
     else if (s.status === 'full') say('All four spots are taken', 'You’ll join when one opens up.');
     else if (s.status === 'waiting') say('Looking for the car', 'Keep the game open on the car screen.');
     else say('Connecting…', 'Check this phone’s internet if this takes more than a few seconds.');

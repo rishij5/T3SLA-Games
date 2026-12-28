@@ -2314,6 +2314,9 @@ const BROKERS = window.PHONEPAD_BROKERS || [
   'wss://broker.emqx.io:8084/mqtt',
   'wss://broker.hivemq.com:8884/mqtt',
 ];
+// PeerJS's free broker, on the ordinary https port, for networks that block the ports above. It only
+// introduces the phone and the car. Controls never go through it.
+const PEER = 'PHONEPAD_PEER' in window ? window.PHONEPAD_PEER : 'wss://0.peerjs.com/peerjs?key=peerjs';
 const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
 const MAX_PLAYERS = 4, RELEASE_MS = 1200, DROP_MS = 6000;
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -2383,6 +2386,39 @@ class Mqtt {
   restart() { const old = this.ws; this.set(false); clearInterval(this.ping); this.wait = 500; this.connect(); try { old.close(); } catch {} }
 }
 
+/* ---------- introductions through a PeerJS broker ---------- */
+class Intro {
+  constructor(id, token, hostId, onMessage, onState) {
+    Object.assign(this, { id, token, hostId, onMessage, onState, up: false, wait: 500, seen: new Map() });
+    this.connect();
+  }
+  connect() {
+    clearTimeout(this.retry);
+    const ws = this.ws = new WebSocket(`${PEER}&id=${this.id}&token=${this.token}&version=1.5.5`);
+    ws.onmessage = e => {
+      if (ws !== this.ws) return;
+      let m; try { m = JSON.parse(e.data); } catch { return; }
+      if (m.type === 'OPEN') { this.wait = 500; this.set(true); clearInterval(this.beat); this.beat = setInterval(() => ws.readyState === 1 && ws.send('{"type":"HEARTBEAT"}'), 5000); }
+      else if (m.type === 'OFFER' && m.payload && typeof m.payload.d === 'string') {
+        if (!this.hostId && m.src) { this.seen.delete(m.src); this.seen.set(m.src, 1); if (this.seen.size > 12) this.seen.delete(this.seen.keys().next().value); }
+        try { this.onMessage(unb64(m.payload.d)); } catch {}
+      }
+    };
+    ws.onclose = () => {
+      if (ws !== this.ws) return;
+      this.set(false); clearInterval(this.beat);
+      this.retry = setTimeout(() => this.connect(), this.wait); this.wait = Math.min(this.wait * 2, 10000);
+    };
+  }
+  set(up) { if (up !== this.up) { this.up = up; this.onState(); } }
+  publish(_, payload, kind) {
+    if (!this.up || this.ws.readyState !== 1 || kind === 'in') return;
+    const d = b64(payload);
+    for (const dst of this.hostId ? [this.hostId] : this.seen.keys()) this.ws.send(JSON.stringify({ type: 'OFFER', dst, payload: { d } }));
+  }
+  restart() { const old = this.ws; this.set(false); clearInterval(this.beat); this.wait = 500; this.connect(); try { old.close(); } catch {} }
+}
+
 /* ---------- encrypted relay shared by both ends ---------- */
 class Relay {
   static async open(secret, side, onMessage, onState) {
@@ -2391,21 +2427,29 @@ class Relay {
     r.key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
     const base = 'phonepad/' + b64(hash.slice(0, 12)) + '/';
     r.out = base + (side === 'host' ? 'pads' : 'host');
-    r.links = BROKERS.map(u => new Mqtt(u, base + (side === 'host' ? 'host' : 'pads'), async data => {
+    const take = async data => {
       let msg;
       try {
         msg = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: data.slice(0, 12) }, r.key, data.slice(12))));
       } catch { return; }            // not ours
       onMessage(msg);
-    }, () => setTimeout(() => onState(r.up))));
+    }, state = () => setTimeout(() => onState(r.up));
+    r.links = BROKERS.map(u => new Mqtt(u, base + (side === 'host' ? 'host' : 'pads'), take, state));
+    r.fastLinks = r.links.slice();
+    if (PEER) {
+      const hex = u => Array.from(u, b => b.toString(16).padStart(2, '0')).join(''), hostId = 'phonepad' + hex(hash.slice(0, 12));
+      r.links.push(side === 'host' ? new Intro(hostId, hex(hash.slice(12, 20)), null, take, state)
+        : new Intro('phonepad' + hex(crypto.getRandomValues(new Uint8Array(12))), hex(crypto.getRandomValues(new Uint8Array(8))), hostId, take, state));
+    }
     return r;
   }
   get up() { return this.links.some(l => l.up); }
+  get fast() { return this.fastLinks.some(l => l.up); }     // can carry controls, not just introductions
   async send(msg) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, this.key, enc.encode(JSON.stringify(msg))));
     const all = new Uint8Array(12 + ct.length); all.set(iv); all.set(ct, 12);
-    for (const l of this.links) l.publish(this.out, all);
+    for (const l of this.links) l.publish(this.out, all, msg.k);
   }
   restart() { this.links.forEach(l => l.restart()); }
 }
@@ -2574,7 +2618,7 @@ function panel(api, opts) {
   return { show, hide, update() {
     const n = api.players.filter(p => p && p.live).length;
     let up = false; try { up = api.relayUp; } catch {}
-    s.textContent = !up ? 'Connecting to the relay…' : n ? `${n} of ${MAX_PLAYERS} phones connected` : 'Ready';
+    s.textContent = !up ? 'Connecting…' : n ? `${n} of ${MAX_PLAYERS} phones connected` : 'Ready';
     tab.textContent = n ? `${n} phone${n > 1 ? 's' : ''} · Add` : 'Connect a phone';
     if (n > had) hide(); else if (!n && had) show();
     had = n;
@@ -2585,8 +2629,9 @@ function panel(api, opts) {
 async function pad({ secret, onState }) {
   let id; try { id = sessionStorage.getItem('phonepad-id'); } catch {}
   if (!id) { id = rand(9); try { sessionStorage.setItem('phonepad-id', id); } catch {} }
+  let relay = { fast: false, up: false };
   const st = { status: 'connecting', slot: null, color: null, direct: false, ms: null };
-  const emit = () => onState({ ...st });
+  const emit = () => onState({ ...st, linking: st.status === 'playing' && !st.direct && !relay.fast });
   let boot = null, lastPong = 0, dc = null, pc = null, offerId = null, tries = 0, nextTry = 0;
   const taps = new Array(17).fill(0);
   let n = Date.now() * 1000, buttons = 0, axes = [0, 0, 0, 0], dirty = false, lastSent = 0, changedAt = 0;
@@ -2606,7 +2651,7 @@ async function pad({ secret, onState }) {
     } else if (m.k === 'answer' && pc && m.o === offerId && pc.signalingState === 'have-local-offer')
       pc.setRemoteDescription({ type: 'answer', sdp: m.sdp }).catch(() => {});
   };
-  const relay = await Relay.open(secret, 'pad', receive, up => { if (up && st.status !== 'playing') setTimeout(() => relay.send({ k: 'hello', p: id })); if (!up && !st.direct) { st.status = 'connecting'; emit(); } });
+  relay = await Relay.open(secret, 'pad', receive, up => { if (up && st.status !== 'playing') setTimeout(() => relay.send({ k: 'hello', p: id })); if (!up && !st.direct) { st.status = 'connecting'; emit(); } });
 
   function closeDirect() {
     const old = pc; pc = dc = null; if (st.direct) { st.direct = false; st.ms = null; } if (old) old.close();
@@ -2618,7 +2663,7 @@ async function pad({ secret, onState }) {
     const my = pc = new RTCPeerConnection({ iceServers: ICE }), o = offerId = rand(6);
     const ch = my.createDataChannel('pad', { ordered: false, maxRetransmits: 0 });
     ch.onopen = () => { if (pc === my) { dc = ch; st.direct = true; st.ms = null; tries = 0; emit(); } };
-    ch.onclose = () => { if (pc === my) { closeDirect(); nextTry = 0; emit(); } };
+    ch.onclose = () => { if (pc === my) { closeDirect(); nextTry = 0; lastPong = Math.min(lastPong, Date.now() - 4500); emit(); } };
     ch.onmessage = e => { try { receive(JSON.parse(e.data)); } catch {} };
     try {
       await my.setLocalDescription(await my.createOffer()); await gathered(my);

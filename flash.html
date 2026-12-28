@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flash games</title>
+<style>
+html,body{margin:0;height:100%;background:#17191c;color:#eceef1;font:500 22px/1.4 system-ui,sans-serif}
+#list{max-width:900px;margin:0 auto;padding:64px 32px}h1{font-size:44px;margin:0 0 24px}
+#list a{display:flex;align-items:center;min-height:72px;padding:0 24px;margin:12px 0;border-radius:14px;background:#2c3037;color:inherit;text-decoration:none;font-weight:650}
+#list a:active,#list a:focus-visible{background:#ffb224;color:#17191c;outline:0}code{color:#ffb224}
+#stage{position:fixed;inset:0}#stage ruffle-player,#stage ruffle-embed{width:100%;height:100%}
+#back{position:fixed;left:20px;top:20px;z-index:5;min-height:52px;padding:0 20px;border:0;border-radius:12px;background:#2c3037cc;color:#eceef1;font:600 18px system-ui,sans-serif}[hidden]{display:none!important}
+</style></head><body>
+<div id="list"><h1>Flash games</h1><div id="items"></div></div>
+<div id="stage" hidden></div><button id="back" hidden>Games</button>
+<script>
+/* Put .swf files in the games folder and list them here. Only use games you may host.
+ * keys: "arrows" or "wasd". map changes single buttons: a, b, x, start -> [key, code, keyCode]. */
+const GAMES = [
+  { name: 'Controller test', file: 'games/test.swf', keys: 'arrows' },
+  // { name: 'My game', file: 'games/mygame.swf', keys: 'arrows', map: { b: ['z', 'KeyZ', 90] } },
+];
+const game = GAMES[new URLSearchParams(location.search).get('game')];
+const add = (src, attrs = {}) => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; Object.assign(s.dataset, attrs); s.onload = ok; s.onerror = no; document.head.append(s); });
+if (!game) GAMES.forEach((g, i) => { const a = document.createElement('a'); a.href = '?game=' + i; a.textContent = g.name; document.getElementById('items').append(a); });
+else (async () => {
+  document.getElementById('list').hidden = true;
+  const stage = document.getElementById('stage'), back = document.getElementById('back');
+  stage.hidden = back.hidden = false; back.onclick = () => { location.search = ''; };
+  window.RufflePlayer = { config: { autoplay: 'on', unmuteOverlay: 'hidden', letterbox: 'on', splashScreen: false, contextMenu: 'off', quality: 'low' } };
+  try {
+    await add('phonepad.js', { manual: '' });
+    window.PhonePad.ready = PhonePad.host({ keys: game.keys || 'arrows', map: game.map, target: () => stage.firstElementChild });
+    await add(window.RUFFLE_URL || 'https://cdn.jsdelivr.net/npm/@ruffle-rs/ruffle@0.8.0/ruffle.js');
+    const player = RufflePlayer.newest().createPlayer(); stage.append(player);
+    await (player.ruffle ? player.ruffle() : player).load({ url: game.file });
+    player.focus();
+  } catch (e) { stage.textContent = 'This game couldn’t load. Check that the file is in the games folder.'; console.error(e); }
+})();
+</script></body></html>
